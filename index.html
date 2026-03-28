@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Dodger - Playful Audio</title>
+    <style>
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            background-color: #0f0f13; overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+        }
+        canvas { display: block; }
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; display: flex; flex-direction: column;
+            justify-content: center; align-items: center; color: white; text-align: center;
+        }
+        .hidden { display: none !important; }
+        h1 {
+            font-size: 3rem; text-transform: uppercase; letter-spacing: 5px;
+            color: #0ff; text-shadow: 0 0 10px #0ff, 0 0 20px #0ff; margin-bottom: 10px;
+        }
+        p { font-size: 1.2rem; color: #ccc; margin-bottom: 30px; }
+        .btn {
+            pointer-events: auto; padding: 15px 40px; font-size: 1.5rem;
+            background: transparent; color: #0f0; border: 2px solid #0f0;
+            border-radius: 5px; cursor: pointer; text-transform: uppercase;
+            font-weight: bold; box-shadow: 0 0 10px #0f0 inset, 0 0 10px #0f0;
+            transition: all 0.2s;
+        }
+        .btn:hover, .btn:active { background: #0f0; color: #000; }
+        #score-display {
+            position: absolute; top: 20px; left: 20px; font-size: 1.5rem;
+            color: white; font-weight: bold; text-shadow: 0 0 5px #fff;
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+    
+    <div id="score-display">
+        Score: <span id="currentScore">0</span><br>
+        High: <span id="highScore">0</span>
+    </div>
+
+    <div id="ui-layer">
+        <div id="start-screen">
+            <h1>Neon Dodger</h1>
+            <p>Desktop: Left/Right Arrows<br>Mobile: Tap Left/Right side</p>
+            <button class="btn" id="startBtn">Play</button>
+        </div>
+        
+        <div id="game-over-screen" class="hidden">
+            <h1 style="color: #f0f; text-shadow: 0 0 10px #f0f, 0 0 20px #f0f;">Game Over</h1>
+            <p>Your Score: <span id="finalScore">0</span></p>
+            <button class="btn" id="restartBtn">Play Again</button>
+        </div>
+    </div>
+
+    <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // UI Elements
+    const startScreen = document.getElementById('start-screen');
+    const gameOverScreen = document.getElementById('game-over-screen');
+    const startBtn = document.getElementById('startBtn');
+    const restartBtn = document.getElementById('restartBtn');
+    const currentScoreEl = document.getElementById('currentScore');
+    const highScoreEl = document.getElementById('highScore');
+    const finalScoreEl = document.getElementById('finalScore');
+
+    // --- AUDIO SYSTEM (Web Audio API) ---
+    let audioCtx;
+    let bgmTimer; // Changed from interval to timer
+    
+    // Playful, bouncy C-Major arpeggio
+    const bgmNotes = [261.63, 329.63, 392.00, 523.25, 392.00, 329.63]; 
+    let bgmNoteIdx = 0;
+
+    // FIX 1: Make initialization asynchronous to guarantee browser permission
+    async function initAudio() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+        }
+    }
+
+    function playTone(freq, type, duration, vol) {
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gainNode = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        
+        gainNode.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration * 0.8);
+        
+        osc.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+        return osc;
+    }
+
+    function playMoveSound() {
+        playTone(600, 'sine', 0.05, 0.03); 
+    }
+
+    function playCollisionSound() {
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gainNode = audioCtx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(300, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(40, audioCtx.currentTime + 0.4);
+        gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.4);
+        osc.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.4);
+    }
+
+    function playMilestoneSound() {
+        playTone(523.25, 'triangle', 0.1, 0.05); 
+        setTimeout(() => playTone(659.25, 'triangle', 0.1, 0.05), 100); 
+        setTimeout(() => playTone(783.99, 'triangle', 0.2, 0.05), 200); 
+    }
+
+    // FIX 2: Use recursive setTimeout instead of setInterval for reliable timing
+    function playNextBGMNote() {
+        if (!isPlaying) return;
+        
+        // Slightly increased volume and duration so it isn't masked
+        playTone(bgmNotes[bgmNoteIdx], 'triangle', 0.15, 0.06);
+        bgmNoteIdx = (bgmNoteIdx + 1) % bgmNotes.length;
+        
+        bgmTimer = setTimeout(playNextBGMNote, 180);
+    }
+
+    function startBGM() {
+        if (bgmTimer) clearTimeout(bgmTimer);
+        bgmNoteIdx = 0;
+        playNextBGMNote();
+    }
+
+    function stopBGM() {
+        if (bgmTimer) clearTimeout(bgmTimer);
+    }
+    // ------------------------------------
+
+    // Game State
+    let gameLoop;
+    let isPlaying = false;
+    let score = 0;
+    let frameCount = 0;
+    let difficultyMultiplier = 1;
+    let milestone500Hit = false;
+    let lastThousandMilestone = 0;
+
+    let hueP = 180; 
+    let hueE = 0;   
+    let targetHueP = 180;
+    let targetHueE = 0;
+
+    let highScore = localStorage.getItem('neonDodgerHighScore') || 0;
+    highScoreEl.innerText = highScore;
+
+    const player = { width: 30, height: 30, x: 0, y: 0, speed: 7, dx: 0 };
+    let enemies = [];
+
+    function resizeCanvas() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        if (!isPlaying) {
+            player.x = canvas.width / 2 - player.width / 2;
+            player.y = canvas.height - player.height - 50;
+            drawPlayer();
+        }
+    }
+    window.addEventListener('resize', resizeCanvas);
+
+    const keys = { right: false, left: false };
+    let lastMoveTime = 0;
+
+    function handleMoveSound() {
+        let now = Date.now();
+        if (now - lastMoveTime > 150) { 
+            playMoveSound();
+            lastMoveTime = now;
+        }
+    }
+
+    window.addEventListener('keydown', (e) => {
+        if (e.code === 'ArrowRight' || e.code === 'KeyD') { keys.right = true; if(isPlaying) handleMoveSound(); }
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') { keys.left = true; if(isPlaying) handleMoveSound(); }
+    });
+
+    window.addEventListener('keyup', (e) => {
+        if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+    });
+
+    window.addEventListener('touchstart', (e) => {
+        if(!isPlaying) return;
+        handleMoveSound();
+        const touchX = e.touches[0].clientX;
+        if (touchX < canvas.width / 2) keys.left = true;
+        else keys.right = true;
+    });
+
+    window.addEventListener('touchend', () => {
+        keys.left = false; keys.right = false;
+    });
+
+    function spawnEnemy() {
+        const size = Math.random() * 20 + 20;
+        const x = Math.random() * (canvas.width - size);
+        const speed = (Math.random() * 3 + 2) * difficultyMultiplier;
+        enemies.push({ x, y: -size, width: size, height: size, speed });
+    }
+
+    function update() {
+        if (!isPlaying) return;
+
+        if (keys.right && player.x + player.width < canvas.width) player.x += player.speed;
+        if (keys.left && player.x > 0) player.x -= player.speed;
+
+        if (frameCount % Math.max(10, Math.floor(40 / difficultyMultiplier)) === 0) {
+            spawnEnemy();
+        }
+
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            let e = enemies[i];
+            e.y += e.speed;
+
+            if (player.x < e.x + e.width && player.x + player.width > e.x &&
+                player.y < e.y + e.height && player.y + player.height > e.y) {
+                gameOver();
+            }
+
+            if (e.y > canvas.height) {
+                enemies.splice(i, 1);
+                score += 10;
+                currentScoreEl.innerText = score;
+
+                if (score >= 500 && !milestone500Hit) {
+                    playMilestoneSound();
+                    milestone500Hit = true;
+                }
+
+                if (score > 0 && score % 1000 === 0 && lastThousandMilestone !== score) {
+                    lastThousandMilestone = score;
+                    targetHueP += 70; 
+                    targetHueE += 70;
+                }
+            }
+        }
+
+        if (hueP < targetHueP) hueP += 70 / 60; 
+        if (hueE < targetHueE) hueE += 70 / 60;
+
+        if (frameCount % 600 === 0) difficultyMultiplier += 0.2;
+        frameCount++;
+    }
+
+    function drawPlayer() {
+        let color = `hsl(${hueP % 360}, 100%, 50%)`;
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = color;
+        ctx.fillStyle = color;
+        ctx.fillRect(player.x, player.y, player.width, player.height);
+        ctx.shadowBlur = 0; 
+    }
+
+    function drawEnemies() {
+        let color = `hsl(${hueE % 360}, 100%, 50%)`;
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = color;
+        ctx.fillStyle = color;
+        enemies.forEach(e => {
+            ctx.fillRect(e.x, e.y, e.width, e.height);
+        });
+        ctx.shadowBlur = 0;
+    }
+
+    function draw() {
+        ctx.fillStyle = 'rgba(15, 15, 19, 0.4)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        drawPlayer();
+        if (isPlaying) drawEnemies();
+    }
+
+    function loop() {
+        update();
+        draw();
+        if (isPlaying) gameLoop = requestAnimationFrame(loop);
+    }
+
+    // FIX 3: Wait for Audio Engine to turn on before starting BGM
+    function startGame() {
+        initAudio().then(() => {
+            startScreen.classList.add('hidden');
+            gameOverScreen.classList.add('hidden');
+            
+            score = 0;
+            frameCount = 0;
+            difficultyMultiplier = 1;
+            milestone500Hit = false;
+            lastThousandMilestone = 0;
+            hueP = 180; targetHueP = 180; 
+            hueE = 0; targetHueE = 0;
+            
+            enemies = [];
+            currentScoreEl.innerText = score;
+            player.x = canvas.width / 2 - player.width / 2;
+            player.y = canvas.height - player.height - 50;
+
+            isPlaying = true;
+            startBGM(); // Now starts safely after audio is un-suspended
+            loop();
+        });
+    }
+
+    function gameOver() {
+        isPlaying = false;
+        cancelAnimationFrame(gameLoop);
+        stopBGM();
+        playCollisionSound();
+        
+        if (score > highScore) {
+            highScore = score;
+            localStorage.setItem('neonDodgerHighScore', highScore);
+            highScoreEl.innerText = highScore;
+        }
+
+        finalScoreEl.innerText = score;
+        gameOverScreen.classList.remove('hidden');
+    }
+
+    resizeCanvas();
+    startBtn.addEventListener('click', startGame);
+    restartBtn.addEventListener('click', startGame);
+
+</script>
+</body>
+</html>
